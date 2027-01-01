@@ -1,13 +1,16 @@
-import { UserConfig, PluginOption, ResolvedConfig, ConfigPluginContext, ConfigEnv } from "vite"
-import { OutputBundle, OutputChunk, OutputAsset, PluginContext } from 'rolldown'
-import { JSDOM } from 'jsdom'
+import type { UserConfig, PluginOption, ResolvedConfig, ConfigPluginContext, ConfigEnv } from "vite"
+import type { OutputBundle, OutputAsset, PluginContext } from 'rolldown'
+import { defaultTreeAdapter as tree } from 'parse5'
+import { attr, setAttr, createElement, parseHTML, serializeHTML } from './html.js'
+import { minifyHTML } from './minify-html.js'
+import { minifyInlineJS } from './minify-inline-js.js'
 
 import path from 'path'
 import fs from 'fs'
 
 import type { RollupOptions } from "@bddjr/types-rollupoptions-4.43.0"
 import { bufferToDataURL } from "./dataurl.js"
-import { getInnerOptions, type Options, InnerOptions as InnerOptions } from "./options.js"
+import { getInnerOptions, type Options, type InnerOptions } from "./options.js"
 import { cutPrefix } from "./cutPrefix.js"
 
 export function singleFile(opt?: Options): PluginOption {
@@ -34,7 +37,7 @@ export function singleFile(opt?: Options): PluginOption {
 
 export default singleFile
 
-export { Options }
+export type { Options }
 
 function setConfig(this: ConfigPluginContext, opt: InnerOptions, config: UserConfig, env: ConfigEnv) {
     config.base ??= './'
@@ -62,6 +65,10 @@ function setConfig(this: ConfigPluginContext, opt: InnerOptions, config: UserCon
     }
 }
 
+function sourceToString(source: string | Uint8Array) {
+    return typeof source === 'string' ? source : Buffer.from(source).toString()
+}
+
 async function generateBundle(this: PluginContext, bundle: OutputBundle, config: ResolvedConfig, options: InnerOptions) {
     // rename
     if (options.rename
@@ -74,27 +81,17 @@ async function generateBundle(this: PluginContext, bundle: OutputBundle, config:
         delete bundle["index.html"]
     }
 
+    const outDir = path.resolve(config.root ?? '.', config.build.outDir)
     /** "assets/" */
     const assetsDir = path.posix.join(config.build.assetsDir, '/')
         /** "./assets/" */
         , assetsDirWithBase = config.base + assetsDir
-        /** '[href^="./assets/"]' */
-        , assetsHrefSelector = `[href^="${assetsDirWithBase}"]`
-        /** '[src^="./assets/"]' */
-        , assetsSrcSelector = `[src^="${assetsDirWithBase}"]`
-
         , globalDelete = new Set<string>()
         , globalDoNotDelete = new Set<string>()
         , globalRemoveDistFileNames = new Set<string>()
 
-        , globalAssetsDataURL = {} as { [key: string]: string }
-        , globalPublicFilesCache = {} as {
-            [key: string]: {
-                buffer: Buffer,
-                dataURL: string,
-                size: number,
-            }
-        }
+        , globalAssetsDataURL = new Map<string, string>()
+        , globalPublicFilesCache = new Map<string, string>()
 
         /** format: ["assets/index-XXXXXXXX.js"] */
         , bundleAssetsNames = [] as string[]
@@ -109,162 +106,128 @@ async function generateBundle(this: PluginContext, bundle: OutputBundle, config:
     }
 
     for (const htmlFileName of bundleHTMLNames) {
-        // init
         const htmlChunk = bundle[htmlFileName] as OutputAsset
-            , oldHTML = htmlChunk.source as string
-            , dom = new JSDOM(oldHTML)
-            , document = dom.window.document
-            , scriptElement = document.querySelector<HTMLScriptElement>(`script[type=module]${assetsSrcSelector}`)
+        const page = parseHTML(sourceToString(htmlChunk.source))
+        const { elements, head, body } = page
+        const scriptElement = elements.find(e => e.tagName === 'script'
+            && attr(e, 'type')?.toLowerCase() === 'module'
+            && attr(e, 'src')?.startsWith(assetsDirWithBase))
 
-        if (!scriptElement) continue;
-
-        const scriptName = scriptElement ? cutPrefix(scriptElement.src, config.base) : ''
-            , thisDel = new Set<string>()
-
-        scriptElement.remove()
-        scriptElement.removeAttribute('src')
-        scriptElement.removeAttribute('crossorigin')
-        document.body.appendChild(scriptElement)
+        if (options.minifyInlineJS) await minifyInlineJS(elements, htmlFileName)
 
         // get css tag
         let allCSS = ''
-        const linkStylesheet = document.querySelectorAll<HTMLLinkElement>(`link[rel=stylesheet]${assetsHrefSelector}`)
+        const linkStylesheet = elements.filter(e => {
+            const href = attr(e, 'href')
+            return e.tagName === 'link' && attr(e, 'rel')?.toLowerCase() === 'stylesheet'
+                && href?.startsWith(assetsDirWithBase) && bundle[cutPrefix(href, config.base)]?.type === 'asset'
+        })
         for (const element of linkStylesheet) {
-            const name = cutPrefix(element.href, config.base)
-            thisDel.add(name)
+            const name = cutPrefix(attr(element, 'href')!, config.base)
+            globalDelete.add(name)
             const css = bundle[name] as OutputAsset
-            const cssSource = css.source as string
+            const cssSource = sourceToString(css.source)
             if (cssSource) {
                 // do not delete not inlined asset
                 for (const name of bundleAssetsNames) {
                     if (cssSource.includes(name.slice(assetsDir.length)))
                         globalDoNotDelete.add(name)
                 }
-                // add script for load css
                 allCSS += cssSource.replace(/(\s*\/\*([^*]|\*(?!\/))*\*\/)*\s*$/, '')
             }
         }
         if (allCSS) {
-            const e = document.createElement('style')
-            e.innerHTML = allCSS
-            linkStylesheet[0].before(e)
-            for (const e of linkStylesheet) {
-                e.remove()
-            }
+            const first = linkStylesheet[0]
+            tree.insertBefore(first.parentNode!, createElement('style', allCSS), first)
         }
+        for (const element of linkStylesheet) tree.detachNode(element)
 
         // inline html assets
         if (options.tryInlineHtmlAssets) {
-            for (const element of document.querySelectorAll<HTMLImageElement>(assetsSrcSelector)) {
-                const name = cutPrefix(element.src, assetsDirWithBase)
+            for (const element of elements) {
+                const src = attr(element, 'src')
+                if (!src?.startsWith(assetsDirWithBase)) continue
+                const name = cutPrefix(src, assetsDirWithBase)
                 if (/\.js$/i.test(name))
                     continue
                 const bundleName = assetsDir + name
-                const a = bundle[bundleName] as OutputAsset
-                if (!a)
+                const a = bundle[bundleName]
+                if (a?.type !== 'asset')
                     continue
-                thisDel.add(bundleName)
-                let dataURL: string
-                if (Object.prototype.hasOwnProperty.call(globalAssetsDataURL, name)) {
-                    dataURL = globalAssetsDataURL[name]
-                } else {
-                    globalAssetsDataURL[name] = dataURL = bufferToDataURL(name, Buffer.from(a.source))
+                globalDelete.add(bundleName)
+                let dataURL = globalAssetsDataURL.get(name)
+                if (!dataURL) {
+                    dataURL = bufferToDataURL(name, Buffer.from(a.source))
+                    globalAssetsDataURL.set(name, dataURL)
                 }
-                element.src = dataURL
+                setAttr(element, 'src', dataURL)
             }
         }
 
         // inline html favicon
-        const createIconElement = (href?: string | null) => {
-            const e = document.createElement('link')
-            e.rel = 'icon'
-            if (href != null) e.href = href
-            return e
-        }
-
         const getPublicIcon = (faviconName: string) => {
-            if (Object.prototype.hasOwnProperty.call(globalPublicFilesCache, faviconName)) {
-                return globalPublicFilesCache[faviconName]
-            }
+            if (!faviconName || /^(?:[a-z][a-z0-9+.-]*:|\/\/)/i.test(faviconName)
+                || faviconName.split(/[\\/]/).includes('..')) return null
+            const cached = globalPublicFilesCache.get(faviconName)
+            if (cached) return cached
             // dist/favicon.ico
-            let _path = path.join(config.build.outDir, faviconName)
-            if (fs.existsSync(_path)) {
+            let _path = path.join(outDir, faviconName)
+            if (fs.statSync(_path, { throwIfNoEntry: false })?.isFile()) {
                 globalRemoveDistFileNames.add(faviconName)
             } else {
                 // public/favicon.ico
+                if (!config.publicDir) return null
                 _path = path.join(config.publicDir, faviconName)
-                if (!fs.existsSync(_path)) return null
+                if (!fs.statSync(_path, { throwIfNoEntry: false })?.isFile()) return null
             }
-            // read
-            const b = fs.readFileSync(_path)
-            return globalPublicFilesCache[faviconName] = {
-                buffer: b,
-                dataURL: bufferToDataURL(faviconName, b),
-                size: b.length
-            }
+            const dataURL = bufferToDataURL(faviconName, fs.readFileSync(_path))
+            globalPublicFilesCache.set(faviconName, dataURL)
+            return dataURL
         }
 
-        const linkFaviconAll = document.querySelectorAll<HTMLLinkElement>(`link[rel=icon][href]:not([href=""]),link[rel="shortcut icon"][href]:not([href=""])`)
-
-        if (linkFaviconAll.length == 0) {
-            if (options.tryInlineHtmlPublicIcon) {
-                const fileCache = getPublicIcon('favicon.ico')
-                if (fileCache) {
-                    const e = createIconElement(fileCache.dataURL)
-                    document.head.appendChild(e)
-                }
+        const icons = elements.filter(e => e.tagName === 'link'
+            && /^(shortcut )?icon$/i.test(attr(e, 'rel') ?? '') && attr(e, 'href'))
+        if (!icons.length && options.tryInlineHtmlPublicIcon) {
+            const dataURL = getPublicIcon('favicon.ico')
+            if (dataURL) {
+                const icon = createElement('link')
+                setAttr(icon, 'rel', 'icon')
+                setAttr(icon, 'href', dataURL)
+                tree.appendChild(head, icon)
             }
-        } else for (const linkFavicon of linkFaviconAll) {
-            let faviconName = linkFavicon.href
-            const faviconIsDataURL = /^data:/i.test(faviconName)
-            if (!faviconIsDataURL)
-                faviconName = cutPrefix(faviconName, config.base)
-
-            const setFaviconDataURL = (dataURL: string) => {
-                if (linkFavicon) {
-                    linkFavicon.href = dataURL
-                } else {
-                    document.head.appendChild(createIconElement(dataURL))
-                }
-            }
-
-            if (faviconIsDataURL) {
-                //
-            } else if (bundleAssetsNames.includes(faviconName)) {
-                const asset = bundle[faviconName] as OutputAsset
-                if (asset) {
-                    setFaviconDataURL(bufferToDataURL(faviconName, Buffer.from(asset.source)))
-                    thisDel.add(faviconName)
-                }
+        }
+        for (const icon of icons) {
+            const href = attr(icon, 'href')!
+            if (/^data:/i.test(href)) continue
+            const name = cutPrefix(href, config.base)
+            const asset = bundle[name]
+            if (name.startsWith(assetsDir) && asset?.type === 'asset') {
+                setAttr(icon, 'href', bufferToDataURL(name, Buffer.from(asset.source)))
+                globalDelete.add(name)
             } else if (options.tryInlineHtmlPublicIcon) {
-                const fileCache = getPublicIcon(faviconName)
-                if (fileCache) {
-                    setFaviconDataURL(fileCache.dataURL)
+                const dataURL = getPublicIcon(name)
+                if (dataURL) setAttr(icon, 'href', dataURL)
+            }
+        }
+
+        if (scriptElement) {
+            const scriptName = cutPrefix(attr(scriptElement, 'src')!, config.base)
+            const chunk = bundle[scriptName]
+            if (chunk?.type === 'chunk') {
+                globalDelete.add(scriptName)
+                const code = chunk.code.replace(/;?\s*$/, '')
+                for (const name of bundleAssetsNames) {
+                    if (code.includes(name.slice(assetsDir.length))) globalDoNotDelete.add(name)
                 }
+                tree.detachNode(scriptElement)
+                scriptElement.attrs = scriptElement.attrs.filter(a => a.name !== 'src' && a.name !== 'crossorigin')
+                scriptElement.childNodes = []
+                tree.insertText(scriptElement, code.replace(/<\/(script)/gi, '<\\/$1'))
+                tree.appendChild(body, scriptElement)
             }
         }
 
-        // fill script
-        thisDel.add(scriptName)
-        let { code } = bundle[scriptName] as OutputChunk
-        code = code.replace(/;?\s*$/, '')
-        // do not delete not inlined asset
-        for (const name of bundleAssetsNames) {
-            const assetName = name.slice(assetsDir.length)
-            if (code.includes(assetName)) {
-                globalDoNotDelete.add(name)
-            }
-        }
-
-        scriptElement.innerHTML = code.replaceAll('</script', '<\\/script')
-
-        // generate html
-        htmlChunk.source = dom.serialize()
-
-        // delete assets
-        for (const name of thisDel) {
-            globalDelete.add(name)
-        }
+        htmlChunk.source = options.minifyHTML ? minifyHTML(page, allCSS) : serializeHTML(page.document)
     }
 
     if (options.removeInlinedAssetFiles) {
@@ -277,8 +240,7 @@ async function generateBundle(this: PluginContext, bundle: OutputBundle, config:
     }
     if (options.removeInlinedPublicIconFiles) {
         // delete inlined public files
-        const { outDir } = config.build
-        const mustStartsWith = path.resolve(outDir) + path.sep
+        const mustStartsWith = outDir + path.sep
         for (const name of globalRemoveDistFileNames) {
             try {
                 const _path = path.resolve(outDir, name)

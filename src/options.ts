@@ -4,6 +4,12 @@ export interface Options {
      */
     rename?: string
 
+    /** Compact HTML markup, comments and collapsible whitespace. @default true */
+    minifyHTML?: boolean
+
+    /** Minify classic inline scripts in place with Vite's minifier. @default true */
+    minifyInlineJS?: boolean
+
     /**
      * Try inline html used assets, if inlined or not used in JS.
      * @default true
@@ -31,6 +37,8 @@ export interface Options {
 
 export interface InnerOptions {
     rename: string | undefined
+    minifyHTML: boolean
+    minifyInlineJS: boolean
     tryInlineHtmlAssets: boolean
     removeInlinedAssetFiles: boolean
     tryInlineHtmlPublicIcon: boolean
@@ -44,6 +52,9 @@ export function getInnerOptions(opt?: Options): InnerOptions {
             opt.rename == null
                 ? undefined
                 : String(opt.rename),
+
+        minifyHTML: opt.minifyHTML ?? true,
+        minifyInlineJS: opt.minifyInlineJS ?? true,
 
         tryInlineHtmlAssets:
             opt.tryInlineHtmlAssets ?? true,
