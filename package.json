@@ -1,6 +1,6 @@
 {
   "name": "@bddjr/vite-plugin-singlefile",
-  "version": "3.0.12",
+  "version": "3.0.13",
   "author": "bddjr",
   "license": "MIT",
   "description": "Embed all assets into dist/index.html",
