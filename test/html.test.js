@@ -40,6 +40,19 @@ test('compact head metadata without changing title, raw text or opt-out behavior
     assert.ok((await render(head, { minifyHTML: false })).includes(head))
 })
 
+test('preserve namespaces, escaped text and template contents in both HTML modes', async () => {
+    const source = '<!doctype html><html lang="en"><head><title>&lt;&amp;</title></head><body>' +
+        '<svg xmlns:xlink="http://www.w3.org/1999/xlink"><use xlink:href="#abc"></use>' +
+        '<text xml:space="preserve"> A  &amp; B </text></svg>' +
+        '<math><mi>a</mi><mo>&lt;</mo><mi>b</mi></math>' +
+        '<template><pre>\n\n  A &amp; B</pre><input title="&quot;&amp;"></template>' +
+        '<script>if (1 < 2) alert("&")</script></body></html>'
+    for (const minifyHTML of [true, false]) {
+        const output = await render(source, { minifyHTML, minifyInlineJS: false })
+        assert.equal(serialize(parse(output)), serialize(parse(source)))
+    }
+})
+
 test('inline bundle resources while leaving inert template and external URLs alone', async () => {
     const output = await render(`
         <link rel="stylesheet" href="./assets/site.css">
@@ -68,6 +81,19 @@ test('remove commented markup, not literal comment syntax in raw or escapable te
     assert.ok(output.includes('<div>one two</div>'))
     assert.ok(output.includes('const s = "<!-- literal -->"'))
     assert.ok(serialize(parse(output)).includes('<textarea>&lt;!-- literal --&gt;</textarea><pre>\nline</pre>'))
+})
+
+test('use mrmime-like-vite for Vite icon, cursor, audio and font types', async () => {
+    const files = ['icon.ICO', 'cursor.cur', 'audio.FlAc', 'legacy.eot', 'font.WOFF2', 'file.unknown']
+    const html = files.map(name => `<img src="./assets/${name}">`).join('')
+    const assets = Object.fromEntries(files.map(name => [
+        'assets/' + name, { type: 'asset', source: '123' },
+    ]))
+    const output = await render(html, {}, assets)
+    assert.deepEqual([...output.matchAll(/data:([^;]+);base64,MTIz/g)].map(m => m[1]), [
+        'image/x-icon', 'image/x-icon', 'audio/flac', 'application/vnd.ms-fontobject', 'font/woff2',
+        'application/octet-stream',
+    ])
 })
 
 test('inline the public icon relative to the configured project root without a module entry', async t => {
