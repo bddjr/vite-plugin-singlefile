@@ -1,6 +1,6 @@
 packages:
   - website
 catalog:
-  "@types/node": ^24.19.5
+  "@types/node": ^26.6.12
   typescript: "^6.0.3"
-  vite: ^8.4.2
+  vite: ^8.4.6

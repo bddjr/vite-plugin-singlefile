@@ -12,6 +12,7 @@
   "type": "module",
   "scripts": {
     "build": "node build.js",
+    "test": "node --test",
     "prepublishOnly": "node --run build"
   },
   "homepage": "https://bddjr.github.io/vite-plugin-singlefile/#/",
@@ -56,7 +57,7 @@
     "vite": ">=3.0.0"
   },
   "dependencies": {
-    "jsdom": ">=30.0.1",
+    "jsdom": ">=31.3.0",
     "mini-svg-data-uri": "^1.4.4",
     "mrmime": "^2.0.1"
   },
@@ -64,8 +65,8 @@
     "@bddjr/types-rollupoptions-4.43.0": "4.43.0",
     "@types/jsdom": ">=30.0.0",
     "@types/node": "catalog:",
-    "rolldown": "^1.5.0",
-    "rolldown-plugin-dts": "^0.31.0",
+    "rolldown": "^1.6.0",
+    "rolldown-plugin-dts": "^0.31.3",
     "typescript": "catalog:",
     "vite": "catalog:"
   }
