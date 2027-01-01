@@ -39,9 +39,11 @@ Then use hash history, like [website/src/router/index.ts](website/src/router/ind
 Example:
 
 ```ts
-singleFileCompression({
-  rename: 'example.html'
-}),
+singleFile({
+  rename: 'example.html',
+  minifyHTML: true,
+  minifyInlineJS: true,
+})
 ```
 
 ### rename
@@ -49,6 +51,25 @@ singleFileCompression({
 Rename index.html
 
 type: `string`
+
+### minifyHTML
+
+Default: `true` (boolean, since 3.1.0)
+
+Remove ordinary comments, shorten attributes and omit optional HTML tags.
+Keep spaces between inline words and preserve preformatted text.
+Set `minifyHTML: false` if your page depends on exact whitespace or custom comment markers.
+
+### minifyInlineJS
+
+Default: `true` (boolean, since 3.1.0)
+
+Minify classic inline scripts in place using Vite's built-in minifier
+(Oxc on Vite 8, esbuild on Vite 3–7). Global names and script order are preserved.
+This option skips modules, scripts with `src`, import maps and JSON data.
+
+Set `minifyInlineJS: false` to leave classic scripts unchanged.
+This option works independently of `minifyHTML`.
 
 ### tryInlineHtmlAssets
 

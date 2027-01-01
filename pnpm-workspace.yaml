@@ -4,3 +4,5 @@ catalog:
   "@types/node": ^26.6.12
   typescript: "^6.0.3"
   vite: ^8.4.6
+minimumReleaseAgeExclude:
+  - mrmime-like-vite
